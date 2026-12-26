@@ -158,6 +158,84 @@ void GameActions::BuildCar(std::uint64_t model, const std::vector<std::uint32_t>
     Spawn(model, inside);
 }
 
+// VEHICLE::_APPLY_VEHICLE_PRESET_BY_HASH.
+namespace {
+constexpr std::uint64_t kApplyVehiclePreset = 0x6641A3E95C5A9BCF;
+constexpr std::uint32_t kMostPresets = 512;
+}  // namespace
+
+bool GameActions::CanPresets() const {
+    return Hooked() && HasNative(kApplyVehiclePreset);
+}
+
+void GameActions::BuildPreset(std::uint64_t model, std::uint32_t preset, bool inside) {
+    AcquireSRWLockExclusive(&lock_);
+    carWant_ = {model, {}, preset};
+    ReleaseSRWLockExclusive(&lock_);
+    Spawn(model, inside);
+}
+
+// The presets of the vehicle you're in, from the game's own table: the model's
+// info holds a key (+0x2E0), and the table's entry with that key (+0x20) holds
+// pointers to the presets, each with its hash at +0x20.
+bool GameActions::ReadPresets(const std::uint64_t* car) {
+    constexpr std::uintptr_t kInfoStep = 0xABBDFE4, kInfoIndex = 0xABBDFF0, kInfoPool = 0xABBE000;
+    constexpr std::uintptr_t kPresetLists = 0xA922F20, kPresetBase = 0xAB83EC0;
+    presets_.clear();
+    presetAt_ = 0;
+    presetCar_[0] = car[0];
+    presetCar_[1] = car[1];
+    const std::uintptr_t vehicle = PlayerVehicle();
+    std::uint32_t id = 0, step = 0, key = 0, name = 0;
+    if (vehicle == 0 || !Get(vehicle + 0x9C, id) || (id & 0x3E0000) != 0x40000) {
+        NoteHex("Presets a: no model id on your vehicle (vehicle, id)", vehicle, id);
+        return false;
+    }
+    std::uint64_t index = 0, pool = 0, first = 0, stride = 0;
+    std::uint16_t slot = 0xFFFF;
+    if (!Get(image_.base + kInfoStep, step) || !Get(image_.base + kInfoIndex, index) || !Get(image_.base + kInfoPool, pool) ||
+        !Get(static_cast<std::uintptr_t>(index) + 2ull * ((id & 0x1FFFF) * step + 0x1E), slot) || slot == 0xFFFF ||
+        !Get(static_cast<std::uintptr_t>(pool) + 0x1E0, first) || !Get(static_cast<std::uintptr_t>(pool) + 0x1E8, stride)) {
+        NoteHex("Presets b: the model's info wasn't found (id)", id);
+        return false;
+    }
+    const auto info = static_cast<std::uintptr_t>(first + stride * slot);
+    if (!Get(info + 0x2E0, key) || !Get(info + 0x350, name)) return false;
+    NoteHex("Presets b: model info (name hash, preset key)", name, key);
+    std::uint64_t lists = 0, base = 0, offsets = 0;
+    std::uint32_t entries = 0;
+    if (!Get(image_.base + kPresetLists, lists) || lists == 0) {
+        Note("Presets c: the game hasn't loaded its preset lists");
+        return false;
+    }
+    if (!Get(image_.base + kPresetBase, base) || !Get(static_cast<std::uintptr_t>(lists) + 0x14, entries) ||
+        !Get(static_cast<std::uintptr_t>(lists) + 0x18, offsets) || entries == 0 || entries > 20000) {
+        Note("Presets c: the preset lists couldn't be read");
+        return false;
+    }
+    for (std::uint32_t i = 0; i < entries; ++i) {
+        std::uint32_t offset = 0, have = 0, count = 0;
+        std::uint8_t kind = 0;
+        std::uint64_t items = 0;
+        if (!Get(static_cast<std::uintptr_t>(offsets) + 4ull * i, offset) || offset == 0) continue;
+        const auto entry = static_cast<std::uintptr_t>(base + offset);
+        if (!Get(entry + 0x20, have) || have != key) continue;
+        if (!Get(entry + 0x19, kind) || kind != 1 || !Get(entry + 0x2C, count) || !Get(entry + 0x30, items) || count > kMostPresets) {
+            break;
+        }
+        for (std::uint32_t j = 0; j < count; ++j) {
+            std::uint64_t item = 0;
+            std::uint32_t hash = 0;
+            if (!Get(static_cast<std::uintptr_t>(items) + 8ull * j, item) || !Get(static_cast<std::uintptr_t>(item) + 0x20, hash)) break;
+            presets_.push_back(hash);
+            NoteHex("Presets d: place, hash", presets_.size(), hash);
+        }
+        break;
+    }
+    NoteHex("Presets e: listed (count)", presets_.size());
+    return !presets_.empty();
+}
+
 void GameActions::GiveLoadout(const std::vector<std::uint32_t>& weapons, const std::vector<std::uint32_t>& parts) {
     AcquireSRWLockExclusive(&lock_);
     loadoutWant_ = weapons;
@@ -205,6 +283,7 @@ bool GameActions::CanToy(Toy toy) const {
 bool GameActions::CanExtra(ExtraOp op) const {
     if (!Hooked() || !HasNative(kEntityExists)) return false;
     switch (op) {
+        case ExtraOp::PresetStep: return CanPresets();
         case ExtraOp::Shockwave:
         case ExtraOp::GroundSlam: return CanPools() && HasNative(native::kSetEntityVelocity);
         case ExtraOp::EjectorSeat: return HasNative(kDropTasks) && HasNative(native::kSetEntityVelocity);
@@ -237,7 +316,7 @@ bool GameActions::CanExtra(ExtraOp op) const {
 // are content with a look every few updates (OnUpdate).
 bool GameActions::EachFrame(unsigned long long frame) const {
     if (Recent(toysAt_) || toysOn_ || slam_.step != 0 || body_.step != kBodyYours) return true;
-    if (fitting_.at < fitting_.parts.size() || (loadoutAt_ != 0 && frame >= loadoutAt_) || weaponAt_ < weaponQueue_.size()) return true;
+    if (fitting_.preset != 0 || fitting_.at < fitting_.parts.size() || (loadoutAt_ != 0 && frame >= loadoutAt_) || weaponAt_ < weaponQueue_.size()) return true;
     return grip_.load() > 1.0f || runBoost_.load() > 1.0f || firstPerson_.load() || viewState_ != 0 || landing_.watching ||
            regen_.load() || noSpread_.load() || noRecoil_.load() || !spreadKept_.empty() || !recoilKept_.empty() ||
            Recent(markAt_) || wearing_.item != 0 || scan_.on || brakeTimes_.load() != 0.0f || CruiseAsked() || LifeDue(frame) || AccuracyChanged() || dressing_.on ||
@@ -1512,6 +1591,16 @@ bool GameActions::ReadParts(CarParts& out, bool parts) {
 
 // A saved vehicle's parts, two at a time once it's there.
 void GameActions::StepFitting(unsigned long long frame) {
+    if (fitting_.preset != 0) {
+        if (frame < fitting_.next) return;
+        if (Exists(fitting_.car)) {
+            const std::uint64_t args[3] = {fitting_.car[0], fitting_.car[1], fitting_.preset};
+            if (Native(kApplyVehiclePreset, args, 3, nullptr)) Note("Standout: its preset is on");
+        }
+        fitting_.preset = 0;
+        if (fitting_.parts.empty()) fitting_ = {};
+        return;
+    }
     if (fitting_.at >= fitting_.parts.size() || frame < fitting_.next) return;
     fitting_.next = frame + 2;
     if (!Exists(fitting_.car)) {
@@ -1649,6 +1738,27 @@ void GameActions::DoExtra(ExtraOp op, std::uint64_t word, std::uint32_t second) 
             const std::uint64_t args[3] = {refs.car[0], refs.car[1], now};
             Native(kRemovePart, args, 3, nullptr);
             return Note("Parts: taken off");
+        }
+        case ExtraOp::PresetStep: {
+            // answer.slots: the preset's place (1-based), how many, its hash.
+            if (CarRef(refs)) answer.model = ModelOf(refs.car);
+            if (answer.model == 0) return tell();
+            if ((presetCar_[0] != refs.car[0] || presetCar_[1] != refs.car[1] || presets_.empty()) && !ReadPresets(refs.car)) {
+                answer.slots = {0, 0, 0};
+                return tell();
+            }
+            const std::size_t n = presets_.size();
+            if (presetAt_ == 0) {
+                presetAt_ = word != 0 ? 1 : n;
+            } else {
+                presetAt_ = (presetAt_ - 1 + (word != 0 ? 1 : n - 1)) % n + 1;
+            }
+            const std::uint32_t hash = presets_[presetAt_ - 1];
+            const std::uint64_t args[3] = {refs.car[0], refs.car[1], hash};
+            answer.ok = Native(kApplyVehiclePreset, args, 3, nullptr);
+            answer.slots = {static_cast<std::uint32_t>(presetAt_), static_cast<std::uint32_t>(n), hash};
+            NoteHex("Presets: put on (place, hash)", presetAt_, hash);
+            return tell();
         }
         case ExtraOp::CarRead: {
             CarParts parts;

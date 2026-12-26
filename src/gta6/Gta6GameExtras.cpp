@@ -408,6 +408,7 @@ void Gta6Game::AddExtraPages(std::vector<GamePage>& pages) {
     pages.push_back({"Items", brand::kPlayer, Icon::SectionPlayer, "Player"});
     pages.push_back({"Parts", brand::kVehicles, Icon::SectionVehicles, "Vehicles"});
     pages.push_back({"Saved vehicles", brand::kVehicles, Icon::SectionVehicles, "Vehicles"});
+    pages.push_back({"Standout Vehicles", brand::kVehicles, Icon::SectionVehicles, "Vehicles"});
     pages.push_back({"Places", brand::kTeleport, Icon::SectionTeleport, "Teleport"});
     AddFunPages(pages);
 }
@@ -487,6 +488,11 @@ void Gta6Game::AddExtraOptions(std::vector<GameOption>& options) {
     Labels garage, loadouts;
     for (std::size_t i = 0; i < kGarage; ++i) garage.push_back(std::to_string(i + 1));
     for (std::size_t i = 0; i < kLoadouts; ++i) loadouts.push_back(std::to_string(i + 1));
+    action("Standout Vehicles", "Spawn Paul Walker Tribute", "The '97 Penumbra FF with the preset you kept below");
+    action("Standout Vehicles", "Next preset", "Puts the next of the game's presets on the vehicle you're in");
+    action("Standout Vehicles", "Previous preset", "Puts the preset before on the vehicle you're in");
+    action("Standout Vehicles", "Keep as Paul Walker Tribute",
+           "In a '97 Penumbra FF: remembers the preset on it now for Spawn Paul Walker Tribute");
     choice("Saved vehicles", "Garage place", "The ten places to keep a vehicle in: the options below work on the one picked", garage, true);
     options.back().picture = "garage-{}";
     action("Saved vehicles", "Spawn the saved vehicle", "The vehicle kept in the place picked above, with its parts and its colors");
@@ -574,6 +580,7 @@ bool Gta6Game::SupportsExtra(const std::string& key, bool& known) {
     }
     if (page("Items/")) return actions_.CanItems();
     if (page("Parts/")) return actions_.CanParts();
+    if (page("Standout Vehicles/")) return actions_.CanPresets() && actions_.CanSpawn();
     if (page("Saved vehicles/")) return actions_.CanParts() && actions_.CanSpawn();
     if (page("Places/")) return landmarkCount_ > 0 && actions_.CanTeleport();
     if (key == "Body and clothes/Play as" || key == "Body and clothes/Play as by name" || key == "Body and clothes/Back to your character") {
@@ -786,6 +793,15 @@ void Gta6Game::TakeAnswers() {
                 break;
             case Op::WeaponList: names("Weapons/Weapon by name", weapons_); break;
             case Op::PartsRead: TakeParts(answer); break;
+            case Op::PresetStep:
+                if (!answer.ok) {
+                    notices_.push_back(answer.model == 0 ? "Get in a vehicle first" : "The game lists no preset for this vehicle");
+                    break;
+                }
+                standoutModel_ = answer.model;
+                standoutShown_ = answer.slots[2];
+                notices_.push_back("Preset " + std::to_string(answer.slots[0]) + " / " + std::to_string(answer.slots[1]));
+                break;
             case Op::CarRead:
                 if (!answer.ok || savingCar_ < 0) {
                     notices_.push_back("Get in a vehicle first");
@@ -1079,6 +1095,23 @@ bool Gta6Game::UseExtra(const std::string& key, int value, std::string& notice) 
             }
             partFitted_[slot] = part;
             ShowParts(static_cast<int>(type));
+        }
+    } else if (key == "Standout Vehicles/Next preset" || key == "Standout Vehicles/Previous preset") {
+        standoutShown_ = 0;
+        actions_.Extra(Op::PresetStep, key == "Standout Vehicles/Next preset" ? 1 : 0);
+    } else if (key == "Standout Vehicles/Keep as Paul Walker Tribute") {
+        if (!InVehicle() || standoutShown_ == 0 || standoutModel_ != ModelKey("penumbraff")) {
+            notice = "Get in a '97 Penumbra FF and pick a preset first";
+        } else {
+            notice = WriteText("standout.txt", std::to_string(standoutShown_) + "\n") ? "Paul Walker Tribute: kept"
+                                                                                    : "Couldn't write it: see vicex.log";
+        }
+    } else if (key == "Standout Vehicles/Spawn Paul Walker Tribute") {
+        const auto preset = static_cast<std::uint32_t>(std::strtoul(ReadTextFile("standout.txt").c_str(), nullptr, 10));
+        if (preset == 0) {
+            notice = "Pick its preset first: Next preset, then Keep as Paul Walker Tribute";
+        } else {
+            actions_.BuildPreset(ModelKey("penumbraff"), preset, spawnInside_);
         }
     } else if (key == "Saved vehicles/Spawn the saved vehicle") {
         const std::size_t place = pickedPlace("Saved vehicles/Garage place", kGarage);

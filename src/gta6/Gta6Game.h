@@ -399,6 +399,8 @@ private:
     void SetPlaceName(const char* what, std::size_t place, const std::string& name);
     std::string NamePlace(const char* what, int pick, const std::vector<SavedSet>& sets);
     bool WriteText(const char* name, const std::string& text);
+    std::uint64_t standoutModel_ = 0;  // the vehicle the last preset step was on
+    std::uint32_t standoutShown_ = 0;  // and the preset it put on
     enum : int { kFoundPlace, kFoundClothes, kFoundItem, kFoundWeapon };  // Found::kind
     void KeepRiotOnYou();
     static void ReadFlyKeys(float& forward, float& right, float& up, bool& fast);

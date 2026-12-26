@@ -559,6 +559,7 @@ public:
         SceneLoad,      // sceneWant_, one after another
         SceneClear,     // the objects ViceX put, away
         Names,          // every item's, weapon's and piece of clothing's name, for the search
+        PresetStep,     // word: 1 the next preset of the vehicle you're in, 0 the one before
     };
     enum class PersonAct : int {
         Heal, Kill, Freeze, LetMove, HandsUp, Wander, FightYou, Flee, Bring, GoTo, Guard, Throw, KnockOut, Burn,
@@ -590,6 +591,9 @@ public:
     bool TakeAnswer(Answer& out);
     // A vehicle of `model` with these parts (Saved vehicles).
     void BuildCar(std::uint64_t model, const std::vector<std::uint32_t>& parts, bool inside);
+    // A vehicle of `model` with one of the game's own presets on it (Standout Vehicles).
+    void BuildPreset(std::uint64_t model, std::uint32_t preset, bool inside);
+    bool CanPresets() const;
     // `parts`: each weapon's parts as weapon, slot, part (Saved weapons).
     void GiveLoadout(const std::vector<std::uint32_t>& weapons, const std::vector<std::uint32_t>& parts = {});
 
@@ -1520,13 +1524,21 @@ private:
     struct Build {
         std::uint64_t model = 0;
         std::vector<std::uint32_t> parts;
+        std::uint32_t preset = 0;
     } carWant_;  // under lock_
     struct Fitting {
         std::uint64_t car[2] = {};
         std::vector<std::uint32_t> parts;
         std::size_t at = 0;
         unsigned long long next = 0;
+        std::uint32_t preset = 0;  // put on before the parts
     } fitting_;
+    // The presets the game lists for the vehicle last asked about.
+    std::uint64_t presetCar_[2] = {};
+    std::vector<std::uint32_t> presets_;
+    std::size_t presetAt_ = 0;  // 1-based; 0: none put on yet
+    bool HasCatalogItem(std::uint32_t item) const;
+    bool ReadPresets(const std::uint64_t* car);
     enum : int { kBodyYours = 0, kBodyGoing, kBodyAway, kBodyReturning, kBodyLooking, kBodyReadying };
     struct Body {
         int step = kBodyYours;

@@ -1790,7 +1790,7 @@ void GameActions::LookForSpawned(unsigned long long frame) {
     }
     AcquireSRWLockExclusive(&lock_);
     if (carWant_.model == spawning_.key) {
-        fitting_ = {{found[0], found[1]}, std::move(carWant_.parts), 0, frame + 20};
+        fitting_ = {{found[0], found[1]}, std::move(carWant_.parts), 0, frame + 20, carWant_.preset};
         carWant_ = {};
     }
     ReleaseSRWLockExclusive(&lock_);
@@ -3101,6 +3101,22 @@ void GameActions::DoTracker() {
     Note("Remove tracker: removed", static_cast<long long>(handles.size()));
 }
 
+// Whether the game's item catalog has `item` (0x68 bytes each, its hash first).
+bool GameActions::HasCatalogItem(std::uint32_t item) const {
+    std::uint64_t catalog = 0, items = 0;
+    std::uint16_t count = 0;
+    const std::uintptr_t at = At(Site::ItemCatalog);
+    if (at == 0 || ReadMemory(at, &catalog, 8) != 8 || ReadMemory(static_cast<std::uintptr_t>(catalog) + 0x58, &items, 8) != 8 ||
+        ReadMemory(static_cast<std::uintptr_t>(catalog) + 0x60, &count, 2) != 2) {
+        return false;
+    }
+    for (std::uint32_t i = 0; i < count; ++i) {
+        std::uint32_t have = 0;
+        if (ReadMemory(static_cast<std::uintptr_t>(items) + i * 0x68ull, &have, 4) == 4 && have == item) return true;
+    }
+    return false;
+}
+
 // ---------- Make it mine (worldsmith's) ----------
 
 namespace {
@@ -3285,6 +3301,10 @@ void GameActions::DoOwn() {
         taken[n] = true;
         std::uint32_t whose = 0;
         if (active == nullptr && ReadAt(s.item + kDataAt + 8, whose) && whose == character) active = &s;
+    }
+
+    if (model == "penumbraff" && !HasCatalogItem(Joaat("vehiclespec_" + model + "_base_spec_item"))) {
+        return Note("Make it mine: the game has no personal-car item for this model, so nothing was changed");
     }
 
     // The car's record id: the decorator worldsmith keeps on it, or a new one.

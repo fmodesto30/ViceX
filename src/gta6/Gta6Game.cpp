@@ -623,6 +623,8 @@ bool Gta6Game::ConnectToGame() {
             names.push_back(model.id);
         }
     }
+    // Standout Vehicles: known by name even when vehicles.txt leaves it out.
+    if (std::find(names.begin(), names.end(), "penumbraff") == names.end()) names.push_back("penumbraff");
     actions_.SetVehicleNames(names);
     if (actions_.CanSpawn()) {
         std::size_t models = 0;
